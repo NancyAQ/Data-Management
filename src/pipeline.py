@@ -1,7 +1,7 @@
 """Rebuilds db/olympics.db from scratch.
 
 1. deletes the old database file
-2. runs sql/00_setup.sql and sql/01_staging_tables.sql
+2. runs sql/00_setup.sql and sql/01_staging_tables.sql (empty tables)
 3. loads every raw CSV file UNCHANGED (all values as text) into its staging table
 4. runs the remaining sql/NN_*.sql files in order
 
@@ -41,6 +41,9 @@ RAW_FILES = {
         ["edition", "edition_id", "year", "country", "country_noc", "gold", "silver",
          "bronze", "total"]),
 }
+
+# files that create the empty tables; every other file runs after the CSVs are loaded
+BEFORE_LOAD = {"00_setup.sql", "01_staging_tables.sql"}
 
 # files that only run SELECTs for looking at the data; run them with src/run_sql.py instead
 REPORT_ONLY = {"02_profile.sql"}
@@ -126,8 +129,8 @@ def main():
     print(f"SQLite {sqlite3.sqlite_version}, building {DB_PATH}")
 
     sql_files = sorted(SQL_DIR.glob("[0-9][0-9]_*.sql"))
-    setup = [f for f in sql_files if f.name[:2] in ("00", "01")]
-    rest = [f for f in sql_files if f.name[:2] not in ("00", "01") and f.name not in REPORT_ONLY]
+    setup = [f for f in sql_files if f.name in BEFORE_LOAD]
+    rest = [f for f in sql_files if f.name not in BEFORE_LOAD and f.name not in REPORT_ONLY]
 
     print("Setup:")
     for f in setup:

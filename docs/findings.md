@@ -48,7 +48,7 @@ Every CSV is loaded unchanged (all values as text) with Python's `csv` module, o
 | `stg_b_medal_tally` | `Olympic_Games_Medal_Tally.csv` | 1,807 | 1,807 | 1,807 |
 
 - No row has a different number of fields than its header.
-- The real headers match the columns documented in the TODO / Kaggle pages for Source A (15 columns) and the
+- The real headers match the columns documented on the Kaggle pages for Source A (15 columns) and the
   B bio file (10 columns). The B event-results file has 11 columns: `edition, edition_id, country_noc, sport, event,
   result_id, athlete, athlete_id, pos, medal, isTeamSport`.
 - `Olympic_Results.csv` (event descriptions) is not loaded: it is not needed for this project.
@@ -58,3 +58,149 @@ Helper functions (registered in `src/db.py`):
 - `unaccent('Müller Ødegård Łukasz Straße Ærø')` returns `Muller Ødegard Łukasz Straße Ærø`: NFKD removes accents
   but leaves letters that are not "letter + accent" (Ø, Ł, ß, Æ). These are mapped in SQL with a small
   character table during cleaning (phase 5).
+
+## Profiling (phase 3, `sql/02_profile.sql`)
+
+Run with `python src/run_sql.py sql/02_profile.sql`. Query ids (P01 …) refer to that file.
+
+**Size (P01).** Source A: 271,116 rows for 135,571 athletes. Source B: 155,861 athletes in the bio file and
+316,834 result rows for 155,867 distinct athlete ids.
+
+### Missing values
+
+| Column | Source A rows missing (`NA`) | Source B bio rows missing (empty) |
+|---|---|---|
+| Age / birth date | 9,474 of 271,116 (Age) | 4,053 of 155,861 (`born`) |
+| Height | 60,171 | 50,749 |
+| Weight | 62,875 | 50,749 |
+| Medal | 231,333 `NA` = **no medal** (not unknown) | 272,147 empty of 316,834 = no medal |
+
+- Source B height and weight are always missing together (P58: 50,749 both missing, 0 only one).
+- **Missingness is not random — selection-bias risk (P05, P06, P08).** In Source A, Height is missing for
+  82–88 % of rows in every decade 1890–1940 and 69.1 % in the 1950s, but only 0.7–6.1 % from the 1960s on
+  (the 1990s are an exception with 14.4 %). By sport, Art Competitions miss Height in 98.4 % of rows, while e.g.
+  Short Track Speed Skating miss only 3.0 %. In Source B, athletes born before 1920 miss Height in 71–100 % of
+  cases, and athletes born in the 2000s miss it in 79.1 % (recent athletes whose bio is not filled in yet).
+  So **dropping rows with missing Height/Weight would remove almost all early athletes** and bias any
+  "height over time" or "body type per sport" result towards modern Games. Missing values are therefore kept
+  (NULL) and imputed in separate columns (phase 7).
+
+### Outliers
+
+- Source A ranges (P09): Age 10–97, Height 127–226 cm, Weight 25–214 kg. Source B (P15): Height 127–226,
+  Weight 25–210 (numeric values only).
+- Percentiles (P10, P11, one value per athlete): Height 1st percentile 127–153 cm, median 176, 100th 201–226;
+  Weight 1st percentile 25–45 kg, median 70, 100th 115–214.
+- Ages > 65 are almost all Art Competitions (237 rows, up to 97), then Equestrianism, Sailing, Shooting, Archery
+  (P12). The two oldest (97 and 96) are John Quincy Adams Ward (1928) and Winslow Homer (1932) — both had died
+  before those Games; their works were exhibited. Age is computed from the birth year, so the value is "real"
+  for the source but does not describe a living competitor. **Decision: keep** (real data), mention in the report.
+- Youngest: Dimitrios Loundras, 10, Gymnastics 1896 (bronze) — a known real case. **Keep.**
+- Extreme height / weight rows (P14 vs P16): the same 17 athletes appear in both sources with the same values —
+  so these are real (e.g. Yao Ming 226 cm, gymnasts of 25–28 kg). One exception: **Albert "Al" Zerhusen
+  (Football) has 183 cm / 28 kg in Source A, but 82 kg in Source B** — a digit swap in A. This is a clear error
+  and is repaired with an update-based repair using the value from Source B (phase 6).
+
+### Typo / pattern violations
+
+- Source A (P17): Sex, Season, NOC, Games format, Medal, Age/Height/Weight are all well-formed (0 violations).
+  1,058 Weight values have decimals (e.g. `62.5`) — valid. 81 names have leading/trailing spaces, 237 double spaces.
+- Source B (P18, P19):
+  - 961 Weight values are **ranges** like `80-82` or `75-78` instead of a number.
+  - Every `country` value (155,861) starts with a space.
+  - 1,581 names have leading/trailing spaces; e.g. ` Vincent`, ` Abdul Rashid` — athletes known by one name only.
+  - `born` formats: `d Month yyyy` 149,211; `Month yyyy` 95; `yyyy` 2,267; `(circa yyyy)` 58;
+    `(yyyy or yyyy)` 38; a **birth place instead of a date** (`in Paris, Paris (FRA)`) 137; other 2; empty 4,053.
+  - 323 result rows belong to editions that are not regular Summer/Winter Games (P20):
+    `1906  Intercalated Games` (23 rows, note the double space) and `1956 Equestrian Olympics` (300 rows).
+
+### Inconsistent representation
+
+- **Accents (P21):** Source A contains **0 names with non-ASCII letters**; Source B has 27,075. Source A did not
+  transliterate accented letters — it **deleted** them: `Roberto Dueas Hernndez` (B: `Roberto Dueñas`),
+  `Marek Galiski` (B: `Marek Galiński`), team `Union des Socits Franais de Sports Athletiques`. This makes exact
+  name matching impossible and is the main reason for similarity-based entity resolution.
+- **Name format (P22–P24):** Source A uses full names with middle names, nicknames in quotes and maiden/married
+  names in parentheses: 12,368 athletes with quotes, 7,607 with parentheses (e.g. `Cornelia "Cor" Aalten
+  (-Strannood)`, `Arvydas Romas Sabonis`). Source B uses the short common name (`Arvydas Sabonis`) and adds
+  disambiguation markers in a few names (`Yang Yang (A)`, ` Fahy (1)`).
+- **Name changes over time (P55):** in Source B, 1,484 athletes have a name in the results file different from
+  their bio name, e.g. bio `Kati Sundqvist-Venäläinen`, results `Kati Sundqvist` and `Kati Venäläinen`.
+- **Team suffixes (P25, P26):** 6,148 Source A rows (381 team names) end in `-1`, `-2`, … (`United States-1`).
+- **Sex coding:** A `M`/`F`, B `Male`/`Female`.
+- **Event names (P28):** A `Swimming Men's 100 metres Freestyle`, B `100 metres Freestyle, Men`.
+- **Sport names (P29, P59):** 6 sports only in A, 52 only in B. Partly a different granularity — A `Cycling`,
+  `Gymnastics`, `Equestrianism`, `Canoeing` vs B `Cycling Road` / `Cycling Track`, `Artistic Gymnastics`,
+  `Equestrian Jumping` / `Dressage` / `Eventing`, `Canoe Sprint` / `Slalom`; partly renamed (`Synchronized Swimming`
+  → `Artistic Swimming`), one case difference (`Basque Pelota` vs `Basque pelota`), and partly sports that A does
+  not contain at all: demonstration and other non-medal events (e.g. Ballooning 1900, American Football 1904,
+  Firefighting 1900) and the new sports of 2020 (Karate, Skateboarding, Surfing, Sport Climbing).
+- **City names (P27):** A uses English names (`Munich`, `Montreal`, `Mexico City`), B local names (`München`,
+  `Montréal`, `Ciudad de México`).
+
+### Duplicates
+
+- **Source A (P30–P33):** 612 groups of exact duplicate rows, 1,385 extra rows. 1,315 of them are in **Art
+  Competitions** (one artist submitted several works to the same event, e.g. Louis-Martin Rey 3× in two 1928
+  architecture events); the rest are Sailing 37, Cycling 32, Equestrianism 1 — e.g. 1908 Cycling Men's Sprint,
+  where the source lists a rider twice for two heats. **Decision:** these are not separate participations of a
+  person in an event; one row per (athlete, Games, event) is kept and the others are recorded in
+  `stg_dq_removed_rows` (phase 5).
+- **Source B (P34, P35, P56, P57):** 559 groups, 1,208 extra exact rows (1,191 in Art Competitions). Beyond exact
+  duplicates, 925 (result, athlete) pairs appear more than once with *different* values, e.g. 1900 High Jump:
+  Giangiorgio Trissino with `=1 Gold`, `4` and `AC`; 2022 Monobob: Lidiya Hunko with `DQ` and `20`.
+  Here a deterministic rule is needed (keep the row with a medal / the best position) — phase 6.
+- Source B bio: 0 exact duplicates (P36).
+
+### Constraint violations
+
+**Keys and FDs (P37–P45).** Checked with `GROUP BY lhs HAVING COUNT(DISTINCT rhs) > 1`:
+
+| Dependency | Violations | Interpretation |
+|---|---|---|
+| A: `ID → Name`, `ID → Sex` | 0, 0 | holds |
+| B bio: `athlete_id` is a key | 0 | holds |
+| A: `ID → Height, Weight` | 0 | holds: A stores one height/weight per athlete, not per Games |
+| A: birth year (`Year − Age`) per ID | 0 with spread > 1 (2,990 with spread 1) | holds; spread 1 is normal (birthday before/after the Games) |
+| A: `Games → Year, Season` and back | 0 | holds |
+| A: `Games → City` | **1** | 1956 Summer: Melbourne (4,829 rows) and Stockholm (298, equestrian events) — a real-world fact |
+| A: `Event → Sport` | 0 | holds |
+| A: `Team → NOC` | 43 | mixed teams of early Games (`United States/Great Britain`, clubs with members from several NOCs) — real |
+| A: `ID → NOC` | 1,570 | athletes who changed country — real; but `ID, Games → NOC` has 0 violations |
+| A: `ID, Games → Age` | 0 | holds |
+| B: `athlete_id → athlete name` (results) | 1,436 | name changes over time (see above) |
+| B: `edition, sport, event → result_id` | 103 | early Games (e.g. 1900 Polo with 8 results) where several competitions share one event name |
+
+**Inclusion dependencies (P46, P47).** Anti-joins with `NOT EXISTS`:
+
+| Inclusion dependency | Violating values | Rows |
+|---|---|---|
+| `A.athlete_events[NOC] ⊆ A.noc_regions[NOC]` | 1 (`SGP`) | 349 — Singapore is `SIN` in the NOC file but `SGP` in the events |
+| `B.event_results[athlete_id] ⊆ B.athlete_bio[athlete_id]` | 6 | 7 (e.g. Hans-Joachim Hannemann, Rowing 1936, bronze) |
+| `B.athlete_bio[athlete_id] ⊆ B.event_results[athlete_id]` | 0 | 0 |
+| `B.event_results[NOC] ⊆ B.country[NOC]` | 0 | 0 |
+| `B.event_results[NOC] ⊆ A.noc_regions[NOC]` | 5 | 2,043: `ROC` 1,185, `SGP` 399, `LBN` 377 (A uses `LIB` for Lebanon), `EOR` 47 (refugee team; A uses `ROT`), `COR` 35 (joint Korea team 2018) |
+| `B.event_results[edition] ⊆ B.games[edition]` | 2 | 323 (the Intercalated and Equestrian editions) |
+
+**Sex vs event gender (P53, P54).** Source A: 0 violations. Source B: 3 women in Men's events and 8 men in
+Women's events — and all are real: 4 coxswains of rowing eights in 2020 (mixed-sex coxing is allowed), the male
+guides of visually impaired skiers in the 1988 B1 women's race (a demonstration event), and Stamata Revithi and
+"Melpomene", who ran the 1896 marathon unofficially. So a strict "sex must match event gender" constraint would
+reject real data — the trigger in phase 9 must allow these cases.
+
+### Team-medal inflation (P48, P49)
+
+A team medal appears once per team member. Counting rows gives 39,783 medals in Source A; counting one medal per
+(Games, Event, NOC, Medal) gives 18,905. For the USA: 5,637 naive vs 2,823. The medal table must count one medal
+per team.
+
+### Overlap of the two sources (P50–P52)
+
+- Games in both sources: every Summer/Winter Games 1896–2016. Only in B: 2018 Winter, 2020 Summer, 2022 Winter
+  (25,420 rows), plus the 1956 Equestrian edition (300 rows) that A files under `1956 Summer` (Stockholm).
+- **1906:** A has a full `1906 Summer` Games (1,733 rows) in Athina; B has only 23 rows labelled
+  `1906  Intercalated Games` (the IOC does not count them as official Games).
+- B lists more athletes per Games than A, especially in early Games (1900: 2,165 vs 1,224; 1904: 1,364 vs 650),
+  because B includes demonstration and non-medal events. From the 1950s on the difference is small (e.g. 1960 Winter:
+  670 vs 665).
+- Medal rows 1896–2016: A 13,372 gold / 13,116 silver / 13,295 bronze; B 13,804 / 13,429 / 13,621.
