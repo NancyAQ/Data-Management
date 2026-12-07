@@ -242,7 +242,7 @@ it plays the role of a trigram index — candidates for a name are only the name
 ## Cleaning (phase 5, `sql/04_clean.sql`)
 
 All cleaning is done in SQL on typed copies of the raw tables (`stg_a_clean`, `stg_b_bio_clean`,
-`stg_b_results_clean`, `stg_name_norm`); the raw tables are never changed, so every original value is still
+`stg_b_results_clean`); the raw tables are never changed, so every original value is still
 reachable through `raw_id`. Every step writes one row to `stg_dq_log` with the number of affected rows
 (`changes()`); every repaired value is in `stg_dq_changed_values`, every removed row in `stg_dq_removed_rows`.
 
@@ -285,10 +285,54 @@ Notes on the decisions:
   accent. They are mapped with `stg_char_map` (27 rows, applied with a recursive CTE). The map also fixes
   **mixed-script typos**: a few Source B names contain Cyrillic `о`, `е`, `а`, `і`, `В`, `А` or a Greek `ι` inside a
   Latin name — they look identical on screen but would never match.
-- **Name forms for matching** (`stg_name_norm`, 135,571 A + 155,861 B athletes):
+- **Name forms for matching** (`stg_name_norm`, 135,571 A + 155,867 B athletes; built at the start of
+  `sql/07_entity_resolution.sql`, after phase 6 has added the 6 missing B athletes):
   `name_core` drops nicknames and `(...)` parts; `name_norm` is lower case ASCII without punctuation;
   for Source B, `name_a_style` additionally **deletes every non-ASCII letter**, i.e. it reproduces the way
   Source A stored names. Example: B `Roberto Dueñas` → `name_norm` `roberto duenas`, `name_a_style` `roberto dueas`;
   A `Roberto Dueas Hernndez` → `roberto dueas hernndez`.
-- Two-stage duplicates that are **not exact** (same athlete, Games and event but a different medal or team) are a
+- Duplicates that are **not exact** (same athlete, Games and event but a different medal or team) are a
   key violation and are handled in phase 6.
+
+## Inconsistencies and repairs (phase 6, `sql/05_inconsistency.sql`)
+
+| Violation | Repair (Lecture 7) | Rows |
+|---|---|---|
+| B: FD `result_id → is_team_sport` (2022 Women's Monobob listed as team *and* individual, 20 + 20 rows) | update-based; majority vote is a tie, so domain knowledge decides (monobob = one-person event) | 20 |
+| A: key (athlete, Games, event) — e.g. one row with a medal and one with `NA` (80 groups), or two different boats (20 groups) | deletion-based; keep the row with the best medal | 95 |
+| B: key (athlete, Games, sport, event) — athletes listed once per match / round in early tournaments (1900 Polo, 1904 Tennis) and the Monobob rows | deletion-based; keep best medal, then best final position | 1,218 |
+| B country file: key `noc` (`ROC` twice) | deletion-based; keep the longer name | 1 |
+| IND `NOC ⊆ country` (SGP in A; ROC, SGP, LBN, EOR, COR in B) and AIN, MIX | insertion into the integrated country table (Source A list + B-only codes) | 7 NOCs |
+| IND `B bio NOC ⊆ country` (IFR) | insertion | 1 NOC |
+| Tuvalu: region `NA` although the notes say `Tuvalu` | update-based | 1 |
+| IND `B.results[athlete_id] ⊆ B.bio[athlete_id]` | insertion of 6 stub bio rows (name and NOC from the results, sex from the event gender; Hoka Iwabuchi's Open art event: sex from the Source A athlete with the same name at the same Games) | 6 |
+| Tuple-level constraint `BMI ≥ 12` (Al Zerhusen in A; Léia Silva in A and B) | update-based to NULL (unknown) | 2 A rows + 1 B row |
+
+**Why these rules:**
+- *Minimal repair.* Finding a minimal repair is NP-hard in general (Lecture 7). Each rule here deletes or changes
+  only the tuples inside a violating group, and keeps exactly one tuple per key, so the repair is minimal for each
+  group: no group loses more rows than necessary.
+- *Deletion vs. insertion for NOC codes.* Deleting the 349 Singapore rows of Source A (or 2,043 B rows) would lose
+  real participations. The violation is in the *referenced* relation (an incomplete country list), so the repair adds
+  the missing tuples there. Note: Singapore now has two codes (`SIN` from the A file, `SGP` used by both sources'
+  results); both map to region `Singapore`.
+- *Best medal.* When one participation has a medal row and a no-medal row, the medal row is the more informative one
+  (the no-medal row is an earlier round); keeping it is also what the official medal tables count.
+- *BMI.* The lightest real athletes in the data have a BMI of about 13.7 (gymnasts); values above 50 are real
+  super-heavyweights and appear identically in both sources. A weight of 28 kg at 183 cm is impossible, so the weight
+  is set to unknown rather than kept. For Zerhusen, Source B has a plausible value (82 kg) that is used when the two
+  records are merged (phase 8); for Léia Silva both sources have the same impossible value, so it stays unknown and
+  is imputed (phase 7).
+
+**FD violations that are real-world facts — not repaired, they shape the schema (`docs/design.md`):**
+
+| FD | Violations | Consequence for the schema |
+|---|---|---|
+| A: `Games → City` | 1 (1956: Melbourne + Stockholm) | separate `games_city` table |
+| A: `athlete → NOC` | 1,570 athletes | NOC belongs to the participation, not the athlete |
+| A: `team → NOC` | 43 teams | team name belongs to the participation |
+| B: `(athlete, Games) → NOC` | 69 (after the key repair) | NOC belongs to the participation |
+| B: `athlete_id → name in results` | 1,485 athletes | one canonical name per athlete (bio name); names at the Games are not stored as separate athletes |
+
+Checks after this phase (all 0): key violations in A and B, NOC codes missing from the country table, B results
+without a bio row, FD `result_id → sport, event, is_team_sport`.

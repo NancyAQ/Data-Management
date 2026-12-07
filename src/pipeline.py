@@ -121,6 +121,7 @@ def load_raw(conn, table, path, expected_header):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")  # SQL comments and names contain non-ASCII characters
     total = time.perf_counter()
     if DB_PATH.exists():
         DB_PATH.unlink()
