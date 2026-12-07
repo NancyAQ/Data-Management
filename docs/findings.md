@@ -31,3 +31,30 @@ First observations from the headers:
 - Event names are formatted differently: A `Swimming Men's 100 metres Freestyle`, B `100 metres, Men`.
 
 Row counts as loaded into SQLite are in the staging section below.
+
+## Staging (phase 2, `src/pipeline.py`)
+
+Every CSV is loaded unchanged (all values as text) with Python's `csv` module, one transaction per file.
+`stg_load_log` compares the records read with the line count of the file:
+
+| Staging table | File | CSV records | Lines in file | Loaded rows |
+|---|---|---|---|---|
+| `stg_a_athlete_events` | `athlete_events.csv` | 271,116 | 271,116 | 271,116 |
+| `stg_a_noc_regions` | `noc_regions.csv` | 230 | 230 | 230 |
+| `stg_b_athlete_bio` | `Olympic_Athlete_Bio.csv` | 155,861 | 155,861 | 155,861 |
+| `stg_b_event_results` | `Olympic_Athlete_Event_Results.csv` | 316,834 | 316,834 | 316,834 |
+| `stg_b_games` | `Olympics_Games.csv` | 64 | 64 | 64 |
+| `stg_b_country` | `Olympics_Country.csv` | 235 | 235 | 235 |
+| `stg_b_medal_tally` | `Olympic_Games_Medal_Tally.csv` | 1,807 | 1,807 | 1,807 |
+
+- No row has a different number of fields than its header.
+- The real headers match the columns documented in the TODO / Kaggle pages for Source A (15 columns) and the
+  B bio file (10 columns). The B event-results file has 11 columns: `edition, edition_id, country_noc, sport, event,
+  result_id, athlete, athlete_id, pos, medal, isTeamSport`.
+- `Olympic_Results.csv` (event descriptions) is not loaded: it is not needed for this project.
+
+Helper functions (registered in `src/db.py`):
+- `levenshtein('William Cohen', 'Willliam Cohon') = 2`, `levenshtein('MCCOHN', 'COHEN') = 3` — the lecture values.
+- `unaccent('Müller Ødegård Łukasz Straße Ærø')` returns `Muller Ødegard Łukasz Straße Ærø`: NFKD removes accents
+  but leaves letters that are not "letter + accent" (Ø, Ł, ß, Æ). These are mapped in SQL with a small
+  character table during cleaning (phase 5).
