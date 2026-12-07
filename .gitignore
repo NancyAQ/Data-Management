@@ -1,0 +1,20 @@
+# course handout
+Project Description.pdf
+
+# python
+__pycache__/
+*.pyc
+venv/
+.venv/
+.env
+
+# local db files / raw downloads
+*.db
+*.sqlite
+data/raw/
+
+# editor / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
