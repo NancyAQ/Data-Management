@@ -143,7 +143,7 @@ Run with `python src/run_sql.py sql/02_profile.sql`. Query ids (P01 …) refer t
 - **Source A (P30–P33):** 612 groups of exact duplicate rows, 1,385 extra rows. 1,315 of them are in **Art
   Competitions** (one artist submitted several works to the same event, e.g. Louis-Martin Rey 3× in two 1928
   architecture events); the rest are Sailing 37, Cycling 32, Equestrianism 1 — e.g. 1908 Cycling Men's Sprint,
-  where the source lists a rider twice for two heats. **Decision:** these are not separate participations of a
+  where several riders appear twice with identical values in every column. **Decision:** these are not separate participations of a
   person in an event; one row per (athlete, Games, event) is kept and the others are recorded in
   `stg_dq_removed_rows` (phase 5).
 - **Source B (P34, P35, P56, P57):** 559 groups, 1,208 extra exact rows (1,191 in Art Competitions). Beyond exact
@@ -204,3 +204,37 @@ per team.
   because B includes demonstration and non-medal events. From the 1950s on the difference is small (e.g. 1960 Winter:
   670 vs 665).
 - Medal rows 1896–2016: A 13,372 gold / 13,116 silver / 13,295 bronze; B 13,804 / 13,429 / 13,621.
+
+## Similarity measures (phase 4, `sql/03_similarity.sql`)
+
+The measures from Lecture 7 are written in SQL: 3-grams with `substr` and the numbers table, H with `EXCEPT`,
+Jaccard with `INTERSECT` / `UNION`, and edit distance with the registered `levenshtein()` function.
+The lecture examples are checked in `sql/tests/test_similarity_*.sql` (both return 0 rows):
+3-grams of `washington` = {was, ash, shi, hin, ing, ngt, gto, ton}; H(washington, woshington) = 4;
+J(washington, woshington) = 0.6; `levenshtein('William Cohen', 'Willliam Cohon')` = 2; `levenshtein('MCCOHN', 'COHEN')` = 3.
+With padding, `washington` has 12 grams (`##w #wa was … on$ n$$`).
+
+Results on the lecture pairs and on pairs from our data (`v_sim_pair`):
+
+| s1 | s2 | H | Jaccard | Jaccard (padded) | Edit distance |
+|---|---|---|---|---|---|
+| washington | woshington | 4 | 0.600 | 0.600 | 1 |
+| William Cohen | Willliam Cohon | 5 | 0.643 | 0.632 | 2 |
+| MCCOHN | COHEN | 5 | 0.167 | 0.154 | 3 |
+| roberto dueas | roberto duenas | 5 | 0.643 | 0.722 | 1 |
+| marek galiski | marek galinski | 5 | 0.643 | 0.722 | 1 |
+| arvydas romas sabonis | arvydas sabonis | 5 | 0.722 | 0.773 | 6 |
+| anna smith | hanna schmidt | 11 | 0.267 | 0.174 | 5 |
+
+What this shows for our data:
+- A letter deleted by Source A (`dueas` vs `duenas`) costs only 1 edit, and Jaccard stays high — easy matches.
+- An extra middle name in Source A keeps Jaccard high (0.722) but gives edit distance 6: edit distance on the full
+  name would reject a true match. So the verification step compares names **after** removing the parts that only
+  Source A has (middle names, nicknames, maiden names) — see phase 8.
+- Two different people with similar names (`anna smith` / `hanna schmidt`) have a low Jaccard (0.267) and are
+  pruned in step 1, as the lecture's rule "Jaccard for pruning, edit distance to remove false positives" intends.
+- Padding raises Jaccard for short names where the difference is in the middle, because the first and last
+  letters get extra grams that both names share.
+
+`stg_name_qgram(source, athlete_key, gram)` is the inverted q-gram index for 100,000+ names (filled in phase 8):
+it plays the role of a trigram index — candidates for a name are only the names that share 3-grams with it.
