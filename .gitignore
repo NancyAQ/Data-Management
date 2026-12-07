@@ -1,18 +1,27 @@
-# course handout + personal notes
-Project Description.pdf
+# private working files + course handout
 TODO.md
+Project Description.pdf
+
+# data and database (rebuilt by the pipeline)
+data/raw/
+db/*
+!db/.gitkeep
 
 # python
 __pycache__/
 *.pyc
-venv/
 .venv/
-.env
+venv/
+.pytest_cache/
 
-# local db files / raw downloads
-*.db
-*.sqlite
-data/raw/
+# latex build files (report.pdf is allowed)
+report/*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
 
 # editor / os
 .vscode/
