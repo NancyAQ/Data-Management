@@ -22,6 +22,17 @@ report/              final report (LaTeX)
 tests/               pytest runner for sql/tests
 ```
 
+## Data
+
+| Source | Kaggle dataset | Files used |
+|---|---|---|
+| A – sports-reference, 1896–2016 | [heesoo37/120-years-of-olympic-history-athletes-and-results](https://www.kaggle.com/datasets/heesoo37/120-years-of-olympic-history-athletes-and-results) | `athlete_events.csv`, `noc_regions.csv` |
+| B – Olympedia, 1896–2022 | [josephcheng123456/olympic-historical-dataset-from-olympediaorg](https://www.kaggle.com/datasets/josephcheng123456/olympic-historical-dataset-from-olympediaorg) | `Olympic_Athlete_Bio.csv`, `Olympic_Athlete_Event_Results.csv` (+ games, country, results, medal tally files) |
+
+`src/download_data.py` downloads them with `kagglehub` (public, no login needed). If Kaggle refuses, it falls back
+to the authors' public GitHub copies (`rgriff23/Olympic_history`, `josephwccheng/olympedia_web_scraping`).
+We used the **Kaggle copies** (downloaded December 2026). The raw files are not committed.
+
 ## How to run
 
 Requires Python 3.10+ (we use the SQLite that ships with Python, 3.39 or newer).
