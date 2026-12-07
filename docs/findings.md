@@ -238,3 +238,57 @@ What this shows for our data:
 
 `stg_name_qgram(source, athlete_key, gram)` is the inverted q-gram index for 100,000+ names (filled in phase 8):
 it plays the role of a trigram index — candidates for a name are only the names that share 3-grams with it.
+
+## Cleaning (phase 5, `sql/04_clean.sql`)
+
+All cleaning is done in SQL on typed copies of the raw tables (`stg_a_clean`, `stg_b_bio_clean`,
+`stg_b_results_clean`, `stg_name_norm`); the raw tables are never changed, so every original value is still
+reachable through `raw_id`. Every step writes one row to `stg_dq_log` with the number of affected rows
+(`changes()`); every repaired value is in `stg_dq_changed_values`, every removed row in `stg_dq_removed_rows`.
+
+| Step | Lecture concept | Rows |
+|---|---|---|
+| A: Age / Height / Weight `NA` → NULL | missing values (kept, not dropped) | 9,474 / 60,171 / 62,875 |
+| A: Medal `NA` → NULL = "no medal" | default value from domain knowledge | 231,333 |
+| A: names trimmed, double spaces collapsed | inconsistent representation | 310 |
+| A: team suffix removed into `team_clean` (`United States-1` → `United States`) | inconsistent representation | 6,148 |
+| A: exact duplicate rows deleted | duplicates, deletion-based | 1,385 |
+| B: sex `Male`/`Female` → `M`/`F` | inconsistent representation | 155,861 |
+| B: country trimmed | inconsistent representation | 155,861 |
+| B: names trimmed / double spaces collapsed | inconsistent representation | 1,582 |
+| B: Height / Weight empty → NULL | missing values | 50,749 / 50,749 |
+| B: weight range `a-b` → midpoint | pattern violation, update-based repair | 937 |
+| B: two weights `a, b` → midpoint | pattern violation, update-based repair | 21 |
+| B: decimal comma `77,5` → 77.5 | inconsistent representation, update-based repair | 1 |
+| B: invisible character around a weight | typo, update-based repair | 2 |
+| B: birth date parsed: `d Month yyyy` / `Month yyyy` / `yyyy` / `(circa yyyy)` / `(yyyy or yyyy)` | inconsistent representation | 149,211 / 95 / 2,267 / 58 / 38 |
+| B: birth date not parseable (birth place or other text) → NULL | pattern violation | 139 |
+| B: birth date empty | missing values | 4,053 |
+| B: 1906 Intercalated and 1956 Equestrian editions mapped to `1906 Summer` / `1956 Summer` | inconsistent representation | 323 |
+| B: empty medal → NULL = "no medal" | default value from domain knowledge | 272,147 |
+| B: exact duplicate result rows deleted | duplicates, deletion-based | 1,208 |
+| names: nickname in quotes removed (`name_core`) | inconsistent representation | 12,365 |
+| names: `(...)` parts removed (`name_core`) | inconsistent representation | 7,612 |
+| names: letters without an accent decomposition mapped (ł, ø, ß, ə, Cyrillic look-alikes …) | inconsistent representation / typo | 2,462 |
+| outliers kept: age > 65 / age < 12 / extreme height or weight (athletes) | outlier, kept as real | 144 / 14 / 18 |
+
+Checks logged at the end, all 0: values that did not convert to a number (`typeof()`), names with double spaces,
+normalized names with non-ASCII letters, events whose gender (M / W / X) was not recognised.
+
+Notes on the decisions:
+- **Weight ranges:** the true weight lies inside the range, so the midpoint is off by at most half the width.
+  Of the 937 ranges, 851 (90.8 %) are 10 kg wide or less; the widest is 60 kg. Two ranges were written
+  backwards (width −8 and −28); the midpoint formula gives the same result in both directions.
+- **Birth dates:** `(yyyy or yyyy)` keeps the first year and `birth_precision = 'one of two years'`, `(circa yyyy)`
+  keeps the year with precision `circa`, so later steps can treat these as approximate (±1 year in matching).
+- **Character map:** `unaccent()` (Unicode NFKD) cannot split letters like ł, ø, ß, æ, ð, ı into a base letter plus an
+  accent. They are mapped with `stg_char_map` (27 rows, applied with a recursive CTE). The map also fixes
+  **mixed-script typos**: a few Source B names contain Cyrillic `о`, `е`, `а`, `і`, `В`, `А` or a Greek `ι` inside a
+  Latin name — they look identical on screen but would never match.
+- **Name forms for matching** (`stg_name_norm`, 135,571 A + 155,861 B athletes):
+  `name_core` drops nicknames and `(...)` parts; `name_norm` is lower case ASCII without punctuation;
+  for Source B, `name_a_style` additionally **deletes every non-ASCII letter**, i.e. it reproduces the way
+  Source A stored names. Example: B `Roberto Dueñas` → `name_norm` `roberto duenas`, `name_a_style` `roberto dueas`;
+  A `Roberto Dueas Hernndez` → `roberto dueas hernndez`.
+- Two-stage duplicates that are **not exact** (same athlete, Games and event but a different medal or team) are a
+  key violation and are handled in phase 6.
