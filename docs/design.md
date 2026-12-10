@@ -226,8 +226,9 @@ triggers that abort the change with `RAISE(ABORT, ...)`:
    insert of a participation, update of a participation's athlete or event, update of an athlete's sex.
    Source B has 7 more mismatches before 2018: 5 male guides of blind skiers in a 1988 demonstration event and
    2 women who ran the 1896 men's marathon unofficially. They are not exceptions to the rule but cases outside it
-   (a guide is not a competitor; the runners were not official entrants), so the trigger does not allow them;
-   phase 10 decides whether such rows are loaded at all.
+   (a guide is not a competitor; the runners were not official entrants), so the trigger does not allow them.
+   When the tables are filled (`sql/09_populate.sql`) the guides are not loaded because their event is not in
+   Source A, and the two runners are rejected (`stg_final_part.reject_reason`).
 2. **An imputed value only where the original is missing** (`athlete_imputed` vs `athlete`).
 3. **A source id is either an athlete's own id or an alias**, never both (`athlete_alias` vs `athlete`), so a merge
    that forgets to clear the merged athlete's id is rejected.

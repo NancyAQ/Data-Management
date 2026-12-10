@@ -462,3 +462,63 @@ leaves the person out of its own group. Errors in cm / kg (`stg_impute_eval`):
 
 Checks (0): an imputed value where the original is known; an imputed value outside the range of known values of its
 group.
+
+## Populate (phase 10, `sql/09_populate.sql`)
+
+**What is loaded:** all of Source A (1896–2016); all of Source B for 2018–2022; Source B rows of 1896–2016 only when
+the event exists in Source A at that Games and the person has no Source A row for it. Events that only Source B
+has before 2018 (demonstration and non-medal events) are not loaded: 15,604 of the 269,631 A participations (5.8 %)
+do not find their (Games, event) in B after normalizing the names, so a B event with a new name can be an A event
+under another name, and loading it would count the event and its medals twice.
+
+| Step | Rows |
+|---|---|
+| candidate participations from Source A | 269,636 |
+| candidate participations from Source B | 50,096 (2018–2022: 25,399; 1896–2016: 24,697) |
+| Source B rows of 1896–2016 not loaded | 264,312 |
+| rejected by the sex / event-gender rule | 2 (Stamata Revithi and Melpomene, 1896 men's marathon, unofficial) |
+| duplicate (person, Games, event) among the loaded rows | 0 |
+| persons of entity resolution not loaded (no participation left) | 4,586 (all Source B only) |
+
+The 5 male guides of 1988 are not loaded because their event (a demonstration event) is not in Source A.
+Source B ages are computed from the birth date and the start date of the Games; where Source A gives an age for the
+same athlete and Games, A's age is used.
+
+**Final tables:**
+
+| Table | Rows |
+|---|---|
+| country | 238 |
+| sport | 71 |
+| event | 831 (66 only in Source B, 2018–2022) |
+| games | 54 |
+| games_event | 6,738 |
+| athlete | 157,644 (22,073 without a Source A id, 6,363 without a Source B id) |
+| athlete_imputed | 93,990 |
+| athlete_games | 219,217 |
+| participation | 319,730 (A: 269,636 rows of 135,571 athletes; B: 50,094 rows of 33,074 athletes) |
+| match_candidate | 770 (762 A/B review pairs, 8 possible duplicates within Source A) |
+
+**Checks (all 0):** `pragma_foreign_key_check` on the final tables; row-count reconciliation staging → participation
+per source (A: 269,636 to load, 269,636 loaded; B: 50,094 to load, 50,094 loaded).
+
+**Medal sanity check:** medals per (Games, NOC), each (event, medal) counted once so a team medal counts once,
+compared with Source B's medal tally (1956 Equestrian added to 1956 Summer):
+
+| Period | (Games, NOC) pairs | medals in tally | ours, A rows only | ours, all rows | exact, A only | exact, all | abs. difference, A only | abs. difference, all |
+|---|---|---|---|---|---|---|---|---|
+| 1896–2016 | 1,667 | 18,939 | 18,901 | 18,923 | 1,523 | 1,528 | 290 | 276 |
+| 2018–2022 | 152 | 1,715 | – | 1,713 | – | 150 | – | 2 |
+
+The extra Source B rows of 1896–2016 add 22 medals and bring the counts closer to the tally; they do not double count.
+
+**Constraints proved** (`sql/queries/constraint_demo.sql`, runs in a transaction that is rolled back): duplicate
+participation (key), medal 'Platinum' (attribute CHECK), unknown NOC (FK), an event moved to a Games where it was
+not held (composite FK to `games_event`), deleting an athlete with participations (FK, reject policy), text in an
+INTEGER column (STRICT), BMI below 12 and a value without its source (tuple CHECKs), and the four triggers
+(sex/event gender on insert and on update of the athlete, imputing a known value, an alias equal to an own id) are
+all rejected. The allowed exception lists the 4 rowing coxswains of 2020.
+
+**Performance note:** the statement that adds the 8 within-Source-A pairs ran for more than 15 minutes: without
+statistics the planner started from the 135,000 Source A profiles instead of the 8 pairs. With `CROSS JOIN`
+(SQLite keeps that join order) it takes less than 0.1 s.
