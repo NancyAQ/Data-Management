@@ -336,3 +336,72 @@ Notes on the decisions:
 
 Checks after this phase (all 0): key violations in A and B, NOC codes missing from the country table, B results
 without a bio row, FD `result_id → sport, event, is_team_sport`.
+
+## Entity resolution and integration (phase 8, `sql/06_entity_resolution.sql`)
+
+Runs before the imputation (phase 7): a value missing in one source but present for the same person in the other
+source is a real value, better than any imputed one. Run time: about 4.5 minutes (the full pipeline about 5.5).
+
+**Method** (Lecture 7, "Jaccard for pruning, then edit distance to remove false positives"):
+
+| Step | What | Pairs |
+|---|---|---|
+| name forms | nicknames and `(...)` parts removed, unaccent + character map, lower case; B names also written the way A stores them (non-ASCII letters deleted: `Gößner` → `gner`) | — |
+| blocking, pass 1 | q-gram index: same sex, birth year ±1, ≥ 3 shared rare 3-grams (document frequency ≤ 1,500) | 305,521 candidates |
+| step 1, pass 1 | Jaccard of the padded 3-gram sets ≥ 0.25 | 183,167 |
+| blocking, pass 2 | A athletes without a pair: B athlete of the same sex at the same Games sharing a whole word | 504,563 candidates |
+| step 1, pass 2 | Jaccard ≥ 0.25 | 162,699 |
+| step 2 | every word of the shorter name matches a different word of the longer one (≤ 3 letters equal, 4–7 letters edit distance ≤ 1, ≥ 8 letters ≤ 2, first words may be prefixes, a nickname is a second form of the first name) + evidence (same Games and event, or same Games and NOC) + birth years ±1 | — |
+| one-to-one | an athlete matches at most one athlete of the other source; the pair best for both is kept | — |
+
+**Decisions:**
+
+| Decision | Pairs |
+|---|---|
+| match | 129,208 (pass 1: 110,177, pass 2: 19,031) |
+| conflict (lost the one-to-one ranking) | 388 |
+| review (same event, Jaccard ≥ 0.5, but a word does not match: `Arsenyi` / `Arseniy`, `Rosalind` / `Roz`) | 762 |
+| rejected | 215,508 |
+
+Precision, from a hand check of 50 random matches (`docs/er_sample.md`): 49 clearly correct, 1 plausible.
+
+**Why these thresholds — examples from the data:**
+- *Jaccard 0.25, not 0.3:* `Lia Henrique da Silva Nicolosi` (A) / `Léia Silva` (B) has Jaccard 0.26 but is the same
+  athlete (same event, Games and NOC; both sources have the same impossible weight, see phase 6). Pairs this low
+  still have to pass the word rule, so the low threshold costs run time, not precision.
+- *Whole-name edit distance is not used for the decision:* among the matches it ranges from 0 to 51 (average 3.8),
+  because Source A adds middle names (`laurits teodor christian larsen` / `laurits larsen`: 17).
+- *Different words:* `wang fang` / `wang ling` — `fang` is one edit from `wang`, so without the rule that the matched
+  words must be different, both words of the short name would "match".
+- *Nicknames:* a first version dropped the nickname. It left 2,439 pairs for review (1,713 of them with a nickname)
+  and rejected many more with Jaccard < 0.5 (`Thomas Joseph "Tom" Cooke` / `Tom Cooke`). Using the nickname as a
+  second form of the first name raised the matches from 121,676 to 129,208 and lowered the review pairs to 762.
+- *Birth year:* 360 pairs agree on the whole name, the event, the Games and the NOC, but their birth years differ
+  by more than one (`Gustav Casmir`: 1875 in A, 1872 in B). They are matched — two people with the same name in the
+  same event for the same country is less likely than a wrong age — and the difference is counted (B is used).
+
+**Duplicates within Source A:** two A ids that both pass against the same B athlete and never took part in the same
+Games: 8 pairs, all left for manual review, not merged. Some are real duplicates (`Eric de Bruin` / `Erik de Bruin`),
+some are not: `Rhona Wurtele` / `Rhoda Isabella Wurtele-Eaves` pass every test, but Source B lists them as two
+athletes with the same birth date (21 January 1922) — twin sisters.
+
+**Integration (`stg_person`, one row per real person):**
+
+| | Persons |
+|---|---|
+| in both sources | 129,208 |
+| only in Source A | 6,363 |
+| only in Source B | 26,659 (15,803 of them with Games up to 2016; the rest only 2018–2022) |
+| total | 162,230 |
+
+Unmatched athletes are kept, not dropped. Values: the B name (it keeps the accents A deleted); the B birth year
+(exact, A's is estimated from the age); height and weight from B if present, else from A.
+
+| Between the sources | Count |
+|---|---|
+| height missing in A, filled from B / missing in B, filled from A | 623 / 1,773 |
+| weight missing in A, filled from B / missing in B, filled from A | 791 / 1,022 |
+| height differs (B used) | 114 |
+| weight differs (B used) | 191 |
+| birth year differs by more than 1 (B used) | 360 |
+| A participations of matched persons that are also in B (same person, Games and event) | 243,225 of 258,052 |
