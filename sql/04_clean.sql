@@ -330,6 +330,8 @@ VALUES ('B results: empty medal -> NULL (no medal)', 'missing values: default va
 UPDATE stg_b_results_clean SET pos = NULL WHERE pos = '';
 
 -- event split: '100 metres Freestyle, Men' -> '100 metres Freestyle', M
+-- 'Boys' / 'Girls' stay in the name: 'Pole Vault, Boys' (1904) is a different event than 'Pole Vault, Men', and
+-- with the same name the two would become one event
 UPDATE stg_b_results_clean
 SET event_gender = CASE
         WHEN event LIKE '%, Men' OR event LIKE '%, Boys' THEN 'M'
@@ -337,9 +339,7 @@ SET event_gender = CASE
         WHEN event LIKE '%, Mixed' OR event LIKE '%, Open' THEN 'X' END,
     event_name = CASE
         WHEN event LIKE '%, Men' THEN substr(event, 1, length(event) - 5)
-        WHEN event LIKE '%, Boys' THEN substr(event, 1, length(event) - 6)
         WHEN event LIKE '%, Women' THEN substr(event, 1, length(event) - 7)
-        WHEN event LIKE '%, Girls' THEN substr(event, 1, length(event) - 7)
         WHEN event LIKE '%, Mixed' THEN substr(event, 1, length(event) - 7)
         WHEN event LIKE '%, Open' THEN substr(event, 1, length(event) - 6)
         ELSE event END;
