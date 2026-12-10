@@ -305,6 +305,7 @@ Notes on the decisions:
 | IND `NOC ⊆ country` (SGP in A; ROC, SGP, LBN, EOR, COR in B) and AIN, MIX | insertion into the integrated country table (Source A list + B-only codes) | 7 NOCs |
 | IND `B bio NOC ⊆ country` (IFR) | insertion | 1 NOC |
 | Tuvalu: region `NA` although the notes say `Tuvalu` | update-based | 1 |
+| Sport names between the sources: B splits A's sports into disciplines (`Cycling Road`, `Cycling Track` → `Cycling`; `Canoe Sprint` → `Canoeing`; `Equestrian Jumping` → `Equestrianism`) or uses the newer name (`Artistic Swimming` → `Synchronized Swimming`) — found by comparing the sports of matched athletes at the same Games | mapping table `stg_sport_map` (17 B names → A names; sports only in B keep their name) | 54,505 B rows |
 | IND `B.results[athlete_id] ⊆ B.bio[athlete_id]` | insertion of 6 stub bio rows (name and NOC from the results, sex from the event gender; Hoka Iwabuchi's Open art event: sex from the Source A athlete with the same name at the same Games) | 6 |
 | Tuple-level constraint `BMI ≥ 12` (Al Zerhusen in A; Léia Silva in A and B) | update-based to NULL (unknown) | 2 A rows + 1 B row |
 
@@ -405,3 +406,59 @@ Unmatched athletes are kept, not dropped. Values: the B name (it keeps the accen
 | weight differs (B used) | 191 |
 | birth year differs by more than 1 (B used) | 360 |
 | A participations of matched persons that are also in B (same person, Games and event) | 243,225 of 258,052 |
+
+## Missing values (phase 7, `sql/07_missing.sql`, runs after phase 8)
+
+After entity resolution filled values from the other source, 51,667 of 162,230 persons still have no height and
+52,470 no weight. Dropping them is not an option (Lecture 7: selection bias): almost half of the persons missing
+both values were born before 1920 (47.0 %), against 3.1 % of the persons with complete values, so a "complete
+cases only" analysis would mostly describe modern athletes.
+
+| Known | Missing | Persons |
+|---|---|---|
+| height, birth year | weight | 1,863 |
+| weight, birth year | height | 1,024 |
+| birth year | height and weight | 45,414 |
+| no birth year | height and/or weight | 5,238 |
+
+- *Default value:* medal NULL → no medal (phase 5). Domain knowledge gives no default for a height or weight.
+- *Mean imputation* (baseline): mean of the person's main sport and sex. Main sport = the sport with the most
+  participation rows; Source B's discipline names are mapped to Source A's sports first (`stg_sport_map`, phase 6).
+- *KNN imputation:* the k nearest persons of the same sport and sex, Euclidean distance on the known attributes,
+  each divided by its standard deviation in the group (variance computed as AVG(x²) − AVG(x)², SQLite has no
+  VARIANCE). Candidates are limited to persons born at most 5 years apart (blocking; without it Athletics men compare
+  each target with about 13,000 athletes). When only the birth year is known, neighbours at the same distance all
+  count (with k = 20 and 30 athletes born in the same year, all 30 are averaged).
+- Groups with fewer than 10 known values (demonstration sports such as Ice Stock Sport, Military Ski Patrol,
+  Ballooning) are not imputed.
+
+**Evaluation:** every 20th person with complete values (by `person_id`) has the value hidden and imputed; the mean
+leaves the person out of its own group. Errors in cm / kg (`stg_impute_eval`):
+
+| Target | Known | mean (sport, sex) MAE | KNN k=1 | k=5 | k=10 | **k=20** | k=30 | k=50 |
+|---|---|---|---|---|---|---|---|---|
+| height | weight + birth year (n = 5,396) | 5.95 | 5.23 | 4.10 | 3.92 | **3.85** | 3.87 | 3.92 |
+| weight | height + birth year (n = 5,396) | 7.85 | 6.92 | 5.50 | 5.34 | **5.24** | 5.23 | 5.31 |
+| height | birth year only (n = 5,398) | 5.95 | 5.88 | 5.83 | 5.81 | **5.79** | 5.78 | 5.78 |
+| weight | birth year only (n = 5,398) | 7.86 | 7.84 | 7.80 | 7.76 | **7.72** | 7.70 | 7.69 |
+
+- When the other body attribute is known, KNN is much better than the mean (height error −35 %, weight −33 %).
+  Small k follows single neighbours too closely, large k drifts back towards the group mean; k = 20 is the best or
+  within 0.01 of it.
+- When only the birth year is known, KNN is only slightly better than the mean: within one sport and sex, the era
+  explains little of the height. For the test persons born before 1940, who are more like the persons actually
+  imputed, the gain is a little larger (height MAE 5.73 vs. 6.01, n = 615).
+- Caveat: the test persons are mostly modern athletes; the errors for the early athletes, who are most of the
+  imputed ones, can be different.
+
+**Result (`stg_person_imputed`, the original columns of `stg_person` stay NULL):**
+
+| Method | Heights | Weights |
+|---|---|---|
+| KNN k=20 on the other attribute + birth year | 995 | 1,792 |
+| KNN k=20 on the birth year | 43,391 | 42,744 |
+| mean (sport, sex) | 4,887 | 5,653 |
+| not imputed (group too small) | 2,394 | 2,281 |
+
+Checks (0): an imputed value where the original is known; an imputed value outside the range of known values of its
+group.
