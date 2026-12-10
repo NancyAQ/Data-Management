@@ -9,7 +9,8 @@
 --      the B name written the same way (name_a_style)
 --   1. blocking: candidate pairs from the q-gram index (pass 1) or a shared word at the same Games (pass 2)
 --   2. step 1 (pruning): Jaccard similarity of the padded 3-gram sets >= 0.25
---   3. step 2 (verification): edit distance per word + evidence (same Games and event, or same Games and NOC)
+--   3. step 2 (verification): edit distance per word (a nickname counts as a second form of the first name)
+--      + evidence (same Games and event, or same Games and NOC)
 --   4. one-to-one: an athlete of one source matches at most one athlete of the other source
 
 -- =====================================================================
@@ -24,6 +25,7 @@ CREATE TABLE stg_name_norm (
     name_ascii TEXT,                -- unaccent + character map
     name_norm TEXT,                 -- lower case, punctuation -> space, single spaces
     name_a_style TEXT,              -- Source B only: name with non-ASCII letters deleted, the way Source A stores names
+    nickname TEXT,                  -- the quoted nickname, if it is one ASCII word ('henk' in 'Hendrik "Henk" Kamerbeek')
     PRIMARY KEY (source, athlete_key)
 );
 
@@ -34,6 +36,14 @@ INSERT INTO stg_name_norm (source, athlete_key, name)
 SELECT 'B', athlete_id, name FROM stg_b_bio_clean;
 
 UPDATE stg_name_norm SET name_core = name;
+
+-- keep the nickname: Source B often lists the athlete under it ('Henk Kamerbeek'), so in step 2 it is used as a
+-- second form of the first name
+UPDATE stg_name_norm
+SET nickname = lower(trim(substr(name, instr(name, '"') + 1, instr(substr(name, instr(name, '"') + 1), '"') - 1)))
+WHERE name LIKE '%"%"%';
+UPDATE stg_name_norm SET nickname = NULL
+WHERE nickname = '' OR nickname LIKE '% %' OR nickname GLOB '*[^a-z]*';
 
 -- remove nicknames in quotes: 'Albert Ferdinand "Al" Zerhusen' -> 'Albert Ferdinand  Zerhusen'
 -- (run twice: a few names have two quoted parts)
@@ -297,7 +307,7 @@ VALUES ('ER pass 1: pairs with Jaccard >= 0.25', 'entity resolution: Jaccard on 
 
 CREATE TABLE stg_name_token (
     source TEXT NOT NULL, athlete_key INTEGER NOT NULL, pos INTEGER NOT NULL, tok TEXT NOT NULL,
-    PRIMARY KEY (source, athlete_key, pos)
+    PRIMARY KEY (source, athlete_key, pos, tok)
 );
 
 INSERT INTO stg_name_token (source, athlete_key, pos, tok)
@@ -308,6 +318,14 @@ WITH RECURSIVE split(source, athlete_key, rest, pos, tok) AS (
     FROM split WHERE rest <> ''
 )
 SELECT source, athlete_key, pos, tok FROM split WHERE pos > 0 AND tok <> '';
+
+-- the nickname as a second token at position 1: a word at a position matches if any of its forms matches,
+-- so the number of words of a name does not change
+INSERT OR IGNORE INTO stg_name_token (source, athlete_key, pos, tok)
+SELECT source, athlete_key, 1, nickname FROM stg_name_norm WHERE nickname IS NOT NULL;
+INSERT INTO stg_dq_log (step, lecture_concept, description, rows_affected)
+VALUES ('ER: nicknames used as a second form of the first name', 'entity resolution: inconsistent representation',
+        'Hendrik "Henk" Kamerbeek (A) / Henk Kamerbeek (B)', changes());
 
 CREATE TABLE stg_er_token_block (
     source TEXT NOT NULL, athlete_key INTEGER NOT NULL, games TEXT NOT NULL, sex TEXT NOT NULL, tok TEXT NOT NULL
@@ -368,26 +386,23 @@ VALUES ('ER pass 2: pairs with Jaccard >= 0.25', 'entity resolution: Jaccard on 
 
 CREATE TABLE stg_er_word_match (
     a_key INTEGER NOT NULL, b_key INTEGER NOT NULL, a_pos INTEGER NOT NULL, b_pos INTEGER NOT NULL,
-    dist INTEGER NOT NULL, ok INTEGER NOT NULL
+    a_tok TEXT NOT NULL, b_tok TEXT NOT NULL, dist INTEGER NOT NULL, ok INTEGER NOT NULL
 );
 
 -- the distance is stored first and the flag computed afterwards: written as one query, SQLite merges the subquery
 -- into the outer query and calls levenshtein() twice per word pair
-INSERT INTO stg_er_word_match (a_key, b_key, a_pos, b_pos, dist, ok)
-SELECT p.a_key, p.b_key, ta.pos, tb.pos, levenshtein(ta.tok, tb.tok), 0
+INSERT INTO stg_er_word_match (a_key, b_key, a_pos, b_pos, a_tok, b_tok, dist, ok)
+SELECT p.a_key, p.b_key, ta.pos, tb.pos, ta.tok, tb.tok, levenshtein(ta.tok, tb.tok), 0
 FROM stg_er_pair p
 CROSS JOIN stg_name_token ta ON ta.source = 'A' AND ta.athlete_key = p.a_key
 CROSS JOIN stg_name_token tb ON tb.source = 'B' AND tb.athlete_key = p.b_key;
 
 UPDATE stg_er_word_match
-SET ok = (SELECT dist <= CASE WHEN MIN(length(ta.tok), length(tb.tok)) >= 8 THEN 2
-                              WHEN MIN(length(ta.tok), length(tb.tok)) >= 4 THEN 1
-                              ELSE 0 END
-                 OR (ta.pos = 1 AND tb.pos = 1 AND MIN(length(ta.tok), length(tb.tok)) >= 2
-                     AND (tb.tok LIKE ta.tok || '%' OR ta.tok LIKE tb.tok || '%'))
-          FROM stg_name_token ta, stg_name_token tb
-          WHERE ta.source = 'A' AND ta.athlete_key = stg_er_word_match.a_key AND ta.pos = stg_er_word_match.a_pos
-            AND tb.source = 'B' AND tb.athlete_key = stg_er_word_match.b_key AND tb.pos = stg_er_word_match.b_pos);
+SET ok = dist <= CASE WHEN MIN(length(a_tok), length(b_tok)) >= 8 THEN 2
+                      WHEN MIN(length(a_tok), length(b_tok)) >= 4 THEN 1
+                      ELSE 0 END
+         OR (a_pos = 1 AND b_pos = 1 AND MIN(length(a_tok), length(b_tok)) >= 2
+             AND (b_tok LIKE a_tok || '%' OR a_tok LIKE b_tok || '%'));
 
 CREATE INDEX idx_er_word_match ON stg_er_word_match (a_key, b_key);
 
@@ -448,7 +463,13 @@ SET decision = CASE
              AND words_short = 1 AND ev_event AND birth_ok THEN 'match'
         WHEN words_matched = words_short AND words_used_long >= words_short
              AND words_short >= 2 AND (ev_event OR ev_games_noc) AND birth_ok THEN 'match'
-        -- nicknames and other near misses: same event, similar name, but a word does not match
+        -- birth years more than 1 apart, but the whole name matches and both share an event AND the NOC at the same
+        -- Games: one source has a wrong age / birth date (Gustav Casmir: 1875 in A, 1872 in B). Two different
+        -- people with the same name in the same event for the same country is far less likely than a wrong age.
+        -- The birth-year difference is counted in the integration step.
+        WHEN words_matched = words_short AND words_used_long >= words_short
+             AND words_short >= 2 AND ev_event AND ev_games_noc AND NOT birth_ok THEN 'match'
+        -- near misses: same event, similar name, but a word does not match
         WHEN jaccard >= 0.5 AND ev_event AND birth_ok THEN 'review'
         ELSE 'rejected' END;
 
@@ -467,8 +488,8 @@ WHERE decision <> 'rejected';
 
 CREATE TABLE stg_tmp_rank AS
 SELECT a_id, b_id,
-       ROW_NUMBER() OVER (PARTITION BY a_id ORDER BY ev_event DESC, jaccard DESC, word_distance, b_id) AS rank_for_a,
-       ROW_NUMBER() OVER (PARTITION BY b_id ORDER BY ev_event DESC, jaccard DESC, word_distance, a_id) AS rank_for_b
+       ROW_NUMBER() OVER (PARTITION BY a_id ORDER BY ev_event DESC, birth_ok DESC, jaccard DESC, word_distance, b_id) AS rank_for_a,
+       ROW_NUMBER() OVER (PARTITION BY b_id ORDER BY ev_event DESC, birth_ok DESC, jaccard DESC, word_distance, a_id) AS rank_for_b
 FROM stg_athlete_match WHERE decision = 'match';
 CREATE INDEX idx_tmp_rank ON stg_tmp_rank (a_id, b_id);
 CREATE INDEX idx_athlete_match_b ON stg_athlete_match (b_id, decision);
