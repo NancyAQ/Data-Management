@@ -2,10 +2,13 @@
 
 Used for read-only files: sql/02_profile.sql and the files in sql/queries/.
 Each query in the file can have a comment line '-- name: ...' right above it; that name is printed as a title.
+A statement with the comment '-- expect: error' must be rejected by the database (constraint demos): the error is
+printed, and if the statement succeeds the script stops with an error.
 
     python src/run_sql.py sql/02_profile.sql
     python src/run_sql.py sql/queries/witness_most_medals.sql
 """
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -44,9 +47,19 @@ def main():
     path = Path(sys.argv[1])
     conn = connect()
     for stmt in split_statements(path.read_text(encoding="utf-8")):
-        cur = conn.execute(stmt)
+        name = title_of(stmt)
+        expect_error = "-- expect: error" in stmt.lower()
+        try:
+            cur = conn.execute(stmt)
+        except sqlite3.Error as e:
+            if not expect_error:
+                raise
+            print(f"=== {name}\nrejected: {e}\n")
+            continue
+        if expect_error:
+            conn.close()
+            sys.exit(f"=== {name}\nNOT rejected, but it should have been")
         if cur.description:
-            name = title_of(stmt)
             if name:
                 print(f"=== {name}")
             print_table([d[0] for d in cur.description], cur.fetchall())
