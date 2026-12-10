@@ -317,7 +317,7 @@ Notes on the decisions:
   the missing tuples there. Note: Singapore now has two codes (`SIN` from the A file, `SGP` used by both sources'
   results); both map to region `Singapore`.
 - *Best medal.* When one participation has a medal row and a no-medal row, the medal row is the more informative one
-  (the no-medal row is an earlier round); keeping it is also what the official medal tables count.
+  and it is what the official medal tables count.
 - *BMI.* The lightest real athletes in the data have a BMI of about 13.7 (gymnasts); values above 50 are real
   super-heavyweights and appear identically in both sources. A weight of 28 kg at 183 cm is impossible, so the weight
   is set to unknown rather than kept. For Zerhusen, Source B has a plausible value (82 kg) that is used when the two
