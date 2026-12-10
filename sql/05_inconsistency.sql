@@ -149,6 +149,44 @@ INSERT INTO stg_dq_log (step, lecture_concept, description, rows_affected)
 VALUES ('country: Tuvalu region NA -> Tuvalu', 'missing value: update-based repair', NULL, changes());
 
 -- =====================================================================
+-- 3b. Sport names: inconsistent representation between the sources
+-- Source B splits some sports of Source A into disciplines ('Cycling Road', 'Cycling Track' -> A 'Cycling') or uses
+-- the newer name ('Artistic Swimming', renamed in 2017 -> A 'Synchronized Swimming'). Found by comparing the
+-- sports of matched athletes at the same Games. A's names are used for the integrated data: A cannot be split
+-- into disciplines without parsing every event name, B can always be mapped up. Sports that exist only in B
+-- (demonstration sports such as 'Ballooning', new ones such as 'Skateboarding') keep their B name.
+-- =====================================================================
+
+CREATE TABLE stg_sport_map (
+    b_sport TEXT PRIMARY KEY,
+    sport TEXT NOT NULL      -- the name used in Source A
+);
+
+INSERT INTO stg_sport_map (b_sport, sport) VALUES
+    ('Artistic Gymnastics', 'Gymnastics'),
+    ('Artistic Swimming', 'Synchronized Swimming'),
+    ('Basque pelota', 'Basque Pelota'),
+    ('Canoe Marathon', 'Canoeing'),
+    ('Canoe Slalom', 'Canoeing'),
+    ('Canoe Sprint', 'Canoeing'),
+    ('Cycling BMX Freestyle', 'Cycling'),
+    ('Cycling BMX Racing', 'Cycling'),
+    ('Cycling Mountain Bike', 'Cycling'),
+    ('Cycling Road', 'Cycling'),
+    ('Cycling Track', 'Cycling'),
+    ('Equestrian Dressage', 'Equestrianism'),
+    ('Equestrian Driving', 'Equestrianism'),
+    ('Equestrian Eventing', 'Equestrianism'),
+    ('Equestrian Jumping', 'Equestrianism'),
+    ('Equestrian Vaulting', 'Equestrianism'),
+    ('Marathon Swimming', 'Swimming');
+
+INSERT INTO stg_dq_log (step, lecture_concept, description, rows_affected)
+SELECT 'sport names: B rows whose sport is written differently than in A', 'inconsistent representation',
+       'mapped with stg_sport_map (17 names)', COUNT(*)
+FROM stg_b_results_clean r JOIN stg_sport_map m ON m.b_sport = r.sport;
+
+-- =====================================================================
 -- 4. Inclusion dependency B.event_results[athlete_id] ⊆ B.athlete_bio[athlete_id]
 -- 6 athlete ids (7 rows, one of them a 1936 bronze medal) have results but no bio row.
 -- Repair by insertion: a stub bio row with the name and NOC from the results file and the sex from the event
@@ -252,3 +290,7 @@ INSERT INTO stg_dq_log (step, lecture_concept, description, rows_affected)
 SELECT 'check: B FD result_id -> sport, event, is_team_sport violations', 'FD (expected 0)', NULL, COUNT(*)
 FROM (SELECT result_id FROM stg_b_results_clean GROUP BY result_id
       HAVING COUNT(DISTINCT sport) > 1 OR COUNT(DISTINCT event) > 1 OR COUNT(DISTINCT is_team_sport) > 1);
+
+INSERT INTO stg_dq_log (step, lecture_concept, description, rows_affected)
+SELECT 'check: mapped sport names missing from Source A', 'inconsistent representation (expected 0)', NULL, COUNT(*)
+FROM stg_sport_map m WHERE NOT EXISTS (SELECT 1 FROM stg_a_clean a WHERE a.sport = m.sport);
